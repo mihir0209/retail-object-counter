@@ -1,0 +1,37 @@
+🔬 UNIFIED DATASET FEATURE EXTRACTION REPORT
+============================================================
+
+📊 DATASET SUMMARY
+--------------------
+• Supermarket.v1i.yolov8: 837 images processed
+• retail.v1i.yolov8: 994 images processed
+• people.v1i.yolov8: 571 images processed
+• Total images: 2402
+
+🎯 EXTRACTED FEATURES
+--------------------
+• HSV Color Features (6): hue_mean, hue_std, saturation_mean, saturation_std, value_mean, value_std
+• Edge Detection Features (4): edge_density_low, edge_density_high, total_edges_low, total_edges_high
+• SIFT Features (10): keypoint_count, descriptor_mean/std/max/min, response_mean/std, octave_mean, size_mean/std
+• PCA Features (10): Principal components for dimensionality reduction
+• Total: 30 quantitative features per image
+
+🔍 PCA vs SIFT ANALYSIS
+-------------------------
+• PCA: Effective for dimensionality reduction and noise removal
+• SIFT: Robust for scale and rotation invariant feature detection
+• Combined approach provides comprehensive feature representation
+• Suitable for YOLOv8 training pipeline integration
+
+🚀 NEXT STEPS
+------------
+1. Use extracted features for YOLOv8 model training enhancement
+2. Compare PCA vs SIFT effectiveness for retail object detection
+3. Integrate with web application backend for real-time inference
+4. Optimize feature selection for 20 FPS performance target
+
+📈 PERFORMANCE METRICS
+--------------------
+• Processing timestamp: 1756535610.8368645
+• Image resolution: 256x256
+• Average SIFT keypoints: 534.9
