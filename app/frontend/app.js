@@ -9,6 +9,8 @@ class RetailObjectCounter {
         this.classColors = {};
         this.totalCounts = {};
         this.frameCount = 0;
+        this.lastFrameTime = null;
+        this.fpsFrames = 0;
         
         this.init();
     }
@@ -142,8 +144,24 @@ class RetailObjectCounter {
     }
 
     handleDetectionMessage(data) {
+        // Calculate FPS
+        const now = Date.now();
+        if (!this.lastFrameTime) {
+            this.lastFrameTime = now;
+            this.fpsFrames = 0;
+        }
+        
+        this.fpsFrames++;
+        const elapsed = (now - this.lastFrameTime) / 1000;
+        
+        if (elapsed >= 1.0) {
+            const fps = this.fpsFrames / elapsed;
+            document.getElementById('currentFps').textContent = Math.round(fps);
+            this.lastFrameTime = now;
+            this.fpsFrames = 0;
+        }
+        
         // Update performance metrics
-        document.getElementById('currentFps').textContent = Math.round(data.fps || 0);
         document.getElementById('processingTime').textContent = `${Math.round(data.processing_time || 0)}ms`;
         document.getElementById('totalObjects').textContent = data.total_objects || 0;
         
@@ -222,18 +240,27 @@ class RetailObjectCounter {
             }
             
             this.frameCount++;
+            
+            // Capture current video frame to canvas
+            this.ctx.drawImage(this.video, 0, 0, this.canvas.width, this.canvas.height);
+            
+            // Convert canvas to base64 JPEG
+            const frameData = this.canvas.toDataURL('image/jpeg', 0.8);
+            
+            // Send frame to backend for detection
             this.sendMessage({
                 type: 'frame',
+                data: frameData,
                 frame_id: this.frameCount,
                 timestamp: Date.now(),
                 width: this.canvas.width,
                 height: this.canvas.height
             });
-            
-            // Continue loop
-            requestAnimationFrame(detectFrame);
+            setTimeout(() => {
+                requestAnimationFrame(detectFrame);
+            }, 60);  // ~10 FPS (reduced from 66ms/15fps to 100ms/10fps)
         };
-        
+
         detectFrame();
     }
 
@@ -253,8 +280,13 @@ class RetailObjectCounter {
         this.video.srcObject = null;
         this.video.src = '';
         
-        // Clear canvas
-        this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+        // Clear canvas completely (this fixes the lingering bounding boxes issue)
+        if (this.canvas && this.ctx) {
+            this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+        }
+        
+        // Reset counters to clear the UI
+        this.resetCounters();
         
         // Reset UI
         document.getElementById('startWebcam').disabled = false;
@@ -269,10 +301,13 @@ class RetailObjectCounter {
     }
 
     drawDetections(detections) {
-        // Clear previous drawings
+        // Clear previous drawings (important for clean display)
         this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
         
-        if (!detections || detections.length === 0) return;
+        if (!detections || detections.length === 0) {
+            // If no detections, ensure canvas is completely clear
+            return;
+        }
         
         const scaleX = this.canvas.width;
         const scaleY = this.canvas.height;

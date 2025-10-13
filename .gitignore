@@ -56,3 +56,5 @@ tmp/
 people.v1i.yolov8/
 retail.v1i.yolov8/
 Supermarket.v1i.yolov8/
+unified_yolov8_dataset/
+yolo_training_runs/
