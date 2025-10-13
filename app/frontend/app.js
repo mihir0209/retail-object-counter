@@ -8,6 +8,7 @@ class RetailObjectCounter {
         this.currentStream = null;
         this.classColors = {};
         this.totalCounts = {};
+        this.sessionCounts = {};  // Track session totals
         this.frameCount = 0;
         this.lastFrameTime = null;
         this.fpsFrames = 0;
@@ -132,6 +133,9 @@ class RetailObjectCounter {
             case 'detections':
                 this.handleDetectionMessage(message.data);
                 break;
+            case 'counter_reset':
+                console.log('✅ Counter reset confirmed');
+                break;
             default:
                 console.log('📨 Unknown message type:', message.type);
         }
@@ -165,8 +169,35 @@ class RetailObjectCounter {
         document.getElementById('processingTime').textContent = `${Math.round(data.processing_time || 0)}ms`;
         document.getElementById('totalObjects').textContent = data.total_objects || 0;
         
-        // Update class counts
+        // Update session total (NEW!)
+        if (data.session_total !== undefined) {
+            document.getElementById('sessionTotal').textContent = data.session_total;
+        }
+        
+        // Update average quality score
+        if (data.average_quality !== undefined) {
+            const qualityPercent = Math.round(data.average_quality * 100);
+            const qualityEl = document.getElementById('avgQuality');
+            if (qualityEl) {
+                qualityEl.textContent = `${qualityPercent}%`;
+                // Color code based on quality
+                if (qualityPercent >= 70) {
+                    qualityEl.style.color = '#4caf50'; // Green
+                } else if (qualityPercent >= 50) {
+                    qualityEl.style.color = '#ff9800'; // Orange
+                } else {
+                    qualityEl.style.color = '#f44336'; // Red
+                }
+            }
+        }
+        
+        // Update current frame class counts
         this.updateClassCounts(data.class_counts || {});
+        
+        // Update session counts (NEW!)
+        if (data.session_counts) {
+            this.updateSessionCounts(data.session_counts);
+        }
         
         // Draw detections on canvas
         this.drawDetections(data.detections || []);
@@ -324,32 +355,75 @@ class RetailObjectCounter {
             // Get class color
             const color = this.classColors[detection.class] || '#FF6B6B';
             
+            // Color intensity based on feature quality (if available)
+            let boxColor = color;
+            if (detection.feature_quality !== undefined) {
+                const quality = detection.feature_quality;
+                // High quality = brighter, low quality = dimmer
+                if (quality < 0.5) {
+                    boxColor = this.adjustColorBrightness(color, 0.6);
+                }
+            }
+            
             // Draw bounding box
-            this.ctx.strokeStyle = color;
+            this.ctx.strokeStyle = boxColor;
             this.ctx.lineWidth = 3;
             this.ctx.strokeRect(startX, startY, width, height);
             
             // Draw filled background for label
-            this.ctx.fillStyle = color;
-            this.ctx.fillRect(startX, startY - 30, width, 30);
+            this.ctx.fillStyle = boxColor;
+            const labelHeight = detection.features ? 55 : 30;
+            this.ctx.fillRect(startX, startY - labelHeight, width, labelHeight);
             
-            // Draw label text
+            // Draw label text with combined score
             this.ctx.fillStyle = 'white';
-            this.ctx.font = 'bold 16px Arial';
+            this.ctx.font = 'bold 14px Arial';
             this.ctx.textAlign = 'left';
-            this.ctx.fillText(
-                `${detection.class} ${(detection.confidence * 100).toFixed(1)}%`,
-                startX + 5,
-                startY - 8
-            );
+            
+            // Main label with combined score
+            const mainLabel = `${detection.class} ${(detection.combined_score * 100).toFixed(0)}%`;
+            this.ctx.fillText(mainLabel, startX + 5, startY - labelHeight + 16);
+            
+            // Feature info (if available)
+            if (detection.features && Object.keys(detection.features).length > 0) {
+                this.ctx.font = '10px Arial';
+                const featureText = `SIFT:${detection.features.sift_keypoints || 0} Edge:${(detection.features.edge_density || 0).toFixed(2)}`;
+                this.ctx.fillText(featureText, startX + 5, startY - labelHeight + 32);
+                
+                // Quality indicator
+                const qualityText = `Q:${(detection.feature_quality * 100).toFixed(0)}%`;
+                this.ctx.fillText(qualityText, startX + 5, startY - labelHeight + 48);
+            }
         });
+    }
+    
+    adjustColorBrightness(hex, factor) {
+        // Remove # if present
+        hex = hex.replace('#', '');
+        
+        // Convert to RGB
+        const r = parseInt(hex.substring(0, 2), 16);
+        const g = parseInt(hex.substring(2, 4), 16);
+        const b = parseInt(hex.substring(4, 6), 16);
+        
+        // Adjust brightness
+        const newR = Math.round(r * factor);
+        const newG = Math.round(g * factor);
+        const newB = Math.round(b * factor);
+        
+        // Convert back to hex
+        return `#${newR.toString(16).padStart(2, '0')}${newG.toString(16).padStart(2, '0')}${newB.toString(16).padStart(2, '0')}`;
     }
 
     initializeClassCounters(classes) {
         const container = document.getElementById('classCounters');
+        const sessionContainer = document.getElementById('sessionCounters');
+        
         container.innerHTML = '';
+        sessionContainer.innerHTML = '';
         
         classes.forEach(className => {
+            // Current frame counter
             const counterDiv = document.createElement('div');
             counterDiv.className = 'class-count';
             counterDiv.innerHTML = `
@@ -358,7 +432,18 @@ class RetailObjectCounter {
             `;
             container.appendChild(counterDiv);
             
+            // Session counter
+            const sessionDiv = document.createElement('div');
+            sessionDiv.className = 'class-count';
+            sessionDiv.style.borderLeft = '4px solid #764ba2';
+            sessionDiv.innerHTML = `
+                <span class="class-name">${className}</span>
+                <span class="class-number" id="session-${className}" style="background: #764ba2;">0</span>
+            `;
+            sessionContainer.appendChild(sessionDiv);
+            
             this.totalCounts[className] = 0;
+            this.sessionCounts[className] = 0;
         });
     }
 
@@ -380,23 +465,67 @@ class RetailObjectCounter {
         });
     }
 
+    updateSessionCounts(sessionCounts) {
+        // Update session counts display
+        Object.keys(this.totalCounts).forEach(className => {
+            const sessionCount = sessionCounts[className] || 0;
+            const sessionElement = document.getElementById(`session-${className}`);
+            if (sessionElement) {
+                sessionElement.textContent = sessionCount;
+                
+                // Highlight if count increased
+                if (sessionCount > (this.sessionCounts[className] || 0)) {
+                    sessionElement.style.animation = 'pulse 0.5s';
+                    setTimeout(() => {
+                        sessionElement.style.animation = '';
+                    }, 500);
+                }
+                
+                // Color based on count
+                if (sessionCount > 0) {
+                    sessionElement.style.backgroundColor = this.classColors[className] || '#764ba2';
+                    sessionElement.style.fontWeight = 'bold';
+                } else {
+                    sessionElement.style.backgroundColor = '#ccc';
+                    sessionElement.style.fontWeight = 'normal';
+                }
+            }
+        });
+        
+        // Update local session counts
+        this.sessionCounts = {...sessionCounts};
+    }
+
     resetCounters() {
-        console.log('Resetting counters...');
+        console.log('🔄 Resetting counters...');
         
         // Reset local counts
         Object.keys(this.totalCounts).forEach(className => {
             this.totalCounts[className] = 0;
+            this.sessionCounts[className] = 0;
+            
+            // Reset current frame display
             const countElement = document.getElementById(`count-${className}`);
             if (countElement) {
                 countElement.textContent = '0';
                 countElement.style.backgroundColor = '#ccc';
             }
+            
+            // Reset session display
+            const sessionElement = document.getElementById(`session-${className}`);
+            if (sessionElement) {
+                sessionElement.textContent = '0';
+                sessionElement.style.backgroundColor = '#ccc';
+                sessionElement.style.fontWeight = 'normal';
+            }
         });
         
         // Reset performance metrics
         document.getElementById('totalObjects').textContent = '0';
+        document.getElementById('sessionTotal').textContent = '0';
         document.getElementById('currentFps').textContent = '0';
         document.getElementById('processingTime').textContent = '0ms';
+        document.getElementById('avgQuality').textContent = '0%';
         
         // Clear canvas
         if (this.ctx) {
@@ -405,6 +534,12 @@ class RetailObjectCounter {
         
         // Reset frame counter
         this.frameCount = 0;
+        
+        // Send reset message to backend
+        this.sendMessage({
+            type: 'reset_counter',
+            timestamp: Date.now()
+        });
     }
 }
 

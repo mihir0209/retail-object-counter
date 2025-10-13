@@ -142,7 +142,7 @@
 
         .stats-grid {
             display: grid;
-            grid-template-columns: 1fr 1fr;
+            grid-template-columns: 1fr 1fr 1fr 1fr;
             gap: 15px;
             margin-bottom: 25px;
         }
@@ -325,18 +325,33 @@
                 <div class="stats-grid">
                     <div class="stat-card">
                         <h3 id="totalObjects">0</h3>
-                        <p>Total Objects</p>
+                        <p>Current Frame</p>
+                    </div>
+                    <div class="stat-card" style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);">
+                        <h3 id="sessionTotal">0</h3>
+                        <p>Session Total</p>
                     </div>
                     <div class="stat-card">
                         <h3 id="currentFps">0</h3>
                         <p>FPS</p>
                     </div>
+                    <div class="stat-card" style="background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);">
+                        <h3 id="avgQuality">0%</h3>
+                        <p>Avg Quality</p>
+                    </div>
                 </div>
 
                 <div class="counts-section">
-                    <h3>Object Counts</h3>
+                    <h3>Current Frame Counts</h3>
                     <div id="classCounters">
                         <!-- Dynamic class counters will be inserted here -->
+                    </div>
+                </div>
+
+                <div class="counts-section" style="margin-top: 20px;">
+                    <h3 style="color: #764ba2;">📊 Session Totals (Max Seen)</h3>
+                    <div id="sessionCounters">
+                        <!-- Session counters will be inserted here -->
                     </div>
                 </div>
 
@@ -352,7 +367,14 @@
                     </div>
                     <div class="perf-item">
                         <span>Model:</span>
-                        <span>YOLOv8 Nano (Demo)</span>
+                        <span>YOLOv8 + Features</span>
+                    </div>
+                    <div class="perf-item" style="border-top: 1px solid #ddd; padding-top: 8px; margin-top: 8px;">
+                        <span style="font-weight: bold;">🎯 FA1+FA2 Integration:</span>
+                        <span style="color: #4caf50; font-weight: bold;">✓ Active</span>
+                    </div>
+                    <div class="perf-item" style="font-size: 0.85em; color: #666;">
+                        <span>Features: SIFT, HSV, PCA, Edges</span>
                     </div>
                 </div>
             </div>

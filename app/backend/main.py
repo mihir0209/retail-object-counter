@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager
 import json
 import asyncio
 import time
-from typing import List, Dict
+from typing import List, Dict, Optional
 import base64
 import os
 import cv2
@@ -30,8 +30,17 @@ except ImportError:
     YOLO_AVAILABLE = False
     print("⚠️ YOLOv8 not available, falling back to demo mode")
 
+# Import feature extraction utilities
+try:
+    from feature_utils import FeatureExtractor
+    FEATURES_AVAILABLE = True
+except ImportError:
+    FEATURES_AVAILABLE = False
+    print("⚠️ Feature extraction not available")
+
 # Model variable (will be loaded in lifespan)
 model = None
+feature_extractor = None
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -77,28 +86,73 @@ USEFUL_CLASSES = [
     'book', 'clock', 'vase', 'scissors', 'teddy bear', 'hair drier', 'toothbrush'
 ]
 
+class SessionCounter:
+    """Track object counts for a WebSocket session"""
+    def __init__(self):
+        self.session_max_counts = {}  # Maximum count per class seen in any single frame
+        self.session_total_objects = 0  # Total unique objects counted
+        self.frame_history = []  # History of frame counts
+        
+    def update(self, class_counts: Dict[str, int]):
+        """Update session counts with new frame data"""
+        for class_name, count in class_counts.items():
+            # Track maximum count per class (represents objects that passed through)
+            current_max = self.session_max_counts.get(class_name, 0)
+            if count > current_max:
+                self.session_max_counts[class_name] = count
+        
+        # Update total
+        self.session_total_objects = sum(self.session_max_counts.values())
+        
+        # Keep limited history (last 100 frames)
+        self.frame_history.append(class_counts.copy())
+        if len(self.frame_history) > 100:
+            self.frame_history.pop(0)
+    
+    def get_session_stats(self) -> Dict:
+        """Get session statistics"""
+        return {
+            'session_max_counts': self.session_max_counts.copy(),
+            'session_total_objects': self.session_total_objects,
+            'frames_processed': len(self.frame_history)
+        }
+    
+    def reset(self):
+        """Reset session counters"""
+        self.session_max_counts = {}
+        self.session_total_objects = 0
+        self.frame_history = []
+
 class ConnectionManager:
     def __init__(self):
         self.active_connections: List[WebSocket] = []
+        self.session_counters: Dict[WebSocket, SessionCounter] = {}
 
     async def connect(self, websocket: WebSocket):
         await websocket.accept()
         self.active_connections.append(websocket)
+        self.session_counters[websocket] = SessionCounter()
         print(f"✅ Client connected. Total: {len(self.active_connections)}")
 
     def disconnect(self, websocket: WebSocket):
         if websocket in self.active_connections:
             self.active_connections.remove(websocket)
+        if websocket in self.session_counters:
+            del self.session_counters[websocket]
         print(f"❌ Client disconnected. Total: {len(self.active_connections)}")
 
     async def send_personal_message(self, message: str, websocket: WebSocket):
         await websocket.send_text(message)
+    
+    def get_session_counter(self, websocket: WebSocket) -> Optional[SessionCounter]:
+        """Get session counter for a websocket connection"""
+        return self.session_counters.get(websocket)
 
 manager = ConnectionManager()
 
 def load_yolo_model():
     """Load YOLOv8 model (pretrained or fine-tuned)"""
-    global model
+    global model, feature_extractor
     
     if not YOLO_AVAILABLE:
         print("⚠️ YOLOv8 not available")
@@ -119,6 +173,13 @@ def load_yolo_model():
             model = YOLO("yolov8n.pt")
         
         print(f"✅ Model loaded successfully!")
+        
+        # Load feature extractor with pre-computed statistics
+        if FEATURES_AVAILABLE:
+            features_csv = os.path.join("..", "..", "unified_extracted_features", "unified_features.csv")
+            feature_extractor = FeatureExtractor(features_csv_path=features_csv)
+            print(f"✅ Feature extractor initialized (FA1 + FA2 integration)")
+        
         return True
     except Exception as e:
         print(f"❌ Error loading model: {e}")
@@ -126,12 +187,12 @@ def load_yolo_model():
 
 def detect_objects(frame: np.ndarray, conf_threshold=0.5) -> Dict:
     """
-    Run YOLOv8 detection on a frame
+    Run YOLOv8 detection on a frame with feature-based enhancement
     
     Returns:
-        Dict with detections, counts, and metadata
+        Dict with detections, counts, feature quality scores, and metadata
     """
-    global model
+    global model, feature_extractor
     
     if model is None:
         return {
@@ -145,17 +206,19 @@ def detect_objects(frame: np.ndarray, conf_threshold=0.5) -> Dict:
         # Run inference
         start_time = time.time()
         results = model(frame, conf=conf_threshold, verbose=False)[0]
-        processing_time = (time.time() - start_time) * 0  # Convert to ms
+        processing_time = (time.time() - start_time) * 1000  # Convert to ms
         
         detections = []
         class_counts = {}
+        quality_scores = []
         
         # Extract detection information
         if results.boxes is not None:
             boxes = results.boxes
+            h, w = frame.shape[:2]
             
             for i in range(len(boxes)):
-                # Get box coordinates (normalized 0-1)
+                # Get box coordinates
                 box = boxes.xyxy[i].cpu().numpy()
                 conf = float(boxes.conf[i].cpu().numpy())
                 cls_id = int(boxes.cls[i].cpu().numpy())
@@ -163,36 +226,73 @@ def detect_objects(frame: np.ndarray, conf_threshold=0.5) -> Dict:
                 # Get class name
                 class_name = results.names[cls_id]
                 
-                # Normalize coordinates
-                h, w = frame.shape[:2]
+                # Get absolute coordinates for feature extraction
                 x1, y1, x2, y2 = box
+                
+                # Normalize coordinates for frontend
                 x1_norm = x1 / w
                 y1_norm = y1 / h
                 x2_norm = x2 / w
                 y2_norm = y2 / h
                 
+                # Feature-based enhancement (if available)
+                feature_quality = 0.0
+                combined_score = conf
+                feature_info = {}
+                
+                if feature_extractor is not None and FEATURES_AVAILABLE:
+                    try:
+                        enhancement = feature_extractor.enhance_detection(
+                            frame, 
+                            (x1, y1, x2, y2), 
+                            conf
+                        )
+                        feature_quality = enhancement['feature_quality']
+                        combined_score = enhancement['combined_score']
+                        
+                        # Extract key feature metrics for frontend display
+                        if enhancement['features']:
+                            feature_info = {
+                                'sift_keypoints': enhancement['features'].get('keypoint_count', 0),
+                                'edge_density': round(enhancement['features'].get('edge_density', 0.0), 3),
+                                'saturation': round(enhancement['features'].get('saturation_mean', 0.0), 1)
+                            }
+                    except Exception as e:
+                        print(f"⚠️ Feature enhancement error: {e}")
+                        feature_quality = 0.0
+                        combined_score = conf
+                
                 detection = {
                     "class": class_name,
                     "confidence": round(conf, 3),
+                    "feature_quality": round(feature_quality, 3),
+                    "combined_score": round(combined_score, 3),
                     "bbox": [
                         round(x1_norm, 3),
                         round(y1_norm, 3),
                         round(x2_norm, 3),
                         round(y2_norm, 3)
                     ],
+                    "features": feature_info,
                     "id": f"obj_{i}"
                 }
                 detections.append(detection)
+                quality_scores.append(feature_quality)
                 
                 # Update class counts
                 class_counts[class_name] = class_counts.get(class_name, 0) + 1
+        
+        # Calculate average quality
+        avg_quality = sum(quality_scores) / len(quality_scores) if quality_scores else 0.0
         
         return {
             "detections": detections,
             "total_objects": len(detections),
             "class_counts": class_counts,
             "processing_time": round(processing_time, 2),
-            "model": "YOLOv8n (Transfer Learning)"
+            "average_quality": round(avg_quality, 3),
+            "model": "YOLOv8n (Transfer Learning + Feature Enhancement)",
+            "features_enabled": feature_extractor is not None
         }
     
     except Exception as e:
@@ -240,8 +340,9 @@ async def get_status():
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
-    """WebSocket for real-time frame processing"""
+    """WebSocket for real-time frame processing with session counting"""
     await manager.connect(websocket)
+    session_counter = manager.get_session_counter(websocket)
     frame_count = 0
     
     try:
@@ -272,6 +373,16 @@ async def websocket_endpoint(websocket: WebSocket):
                             detection_results["frame_id"] = frame_count
                             detection_results["timestamp"] = time.time()
                             
+                            # Update session counter
+                            if session_counter:
+                                session_counter.update(detection_results.get("class_counts", {}))
+                                session_stats = session_counter.get_session_stats()
+                                
+                                # Add session statistics to results
+                                detection_results["session_counts"] = session_stats["session_max_counts"]
+                                detection_results["session_total"] = session_stats["session_total_objects"]
+                                detection_results["frames_processed"] = session_stats["frames_processed"]
+                            
                             # Send results back
                             response = {
                                 "type": "detections",
@@ -298,11 +409,27 @@ async def websocket_endpoint(websocket: WebSocket):
                     "data": {
                         "classes": USEFUL_CLASSES,
                         "colors": class_colors,
-                        "model": "YOLOv8n Transfer Learning",
+                        "model": "YOLOv8n Transfer Learning + Features",
                         "confidence_threshold": 0.5
                     }
                 }
                 await manager.send_personal_message(json.dumps(config_response), websocket)
+                
+            elif message.get("type") == "reset_counter":
+                # Reset session counter
+                if session_counter:
+                    session_counter.reset()
+                    print("🔄 Session counter reset")
+                    
+                    # Send reset confirmation
+                    reset_response = {
+                        "type": "counter_reset",
+                        "data": {
+                            "success": True,
+                            "message": "Session counter reset"
+                        }
+                    }
+                    await manager.send_personal_message(json.dumps(reset_response), websocket)
                 
             elif message.get("type") == "stop_stream":
                 break
